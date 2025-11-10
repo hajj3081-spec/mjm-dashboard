@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>문정민 시즌 통합 대시보드 (2025)</title>
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;margin:24px;color:#111}
+  h1{margin:0 0 4px 0} .sub{color:#666;margin:4px 0 18px 0}
+  .wrap{display:grid;gap:16px}
+  .row{display:grid;gap:16px;grid-template-columns:1fr}
+  @media (min-width:940px){ .row{grid-template-columns:1fr 1fr} }
+  .card{background:#fafafa;border:1px solid #eee;border-radius:12px;padding:14px}
+  canvas{width:100%;height:360px;background:#fff;border:1px solid #eee;border-radius:8px}
+  .tip{position:fixed;pointer-events:none;background:#111;color:#fff;padding:6px 8px;border-radius:6px;font-size:12px;opacity:0;transition:opacity .08s}
+  .badge{display:inline-block;background:#eef;padding:2px 8px;border-radius:999px;font-size:12px;margin-left:8px}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:10px 0 4px 0}
+  .stat{background:#fff;border:1px solid #eee;border-radius:10px;padding:10px;text-align:center}
+  .stat b{display:block;font-size:20px;margin-bottom:2px}
+</style>
+</head>
+<body>
+<h1>문정민 시즌 통합 대시보드 (2025)</h1>
+<p class="sub">대상 대회: S-OIL 챔피언십 (엘리시안 제주) + 대보 하우스디 챔피언십 (서원힐스) · 총 7R</p>
+
+<div class="cards">
+  <div class="stat"><b id="sumRounds">7R</b><span>총 라운드</span></div>
+  <div class="stat"><b id="sumToPar">-16</b><span>누적 언더파</span></div>
+  <div class="stat"><b id="avgScore">68.7</b><span>평균 타수</span></div>
+  <div class="stat"><b id="bestRound">67</b><span>베스트 라운드</span></div>
+</div>
+
+<div class="wrap">
+  <div class="row">
+    <div class="card">
+      <h3>1) 라운드별 스코어 추이 <span class="badge">낮을수록 좋음</span></h3>
+      <canvas id="scoreTrend"></canvas>
+    </div>
+    <div class="card">
+      <h3>2) 전반 vs 후반 (라운드별)</h3>
+      <canvas id="frontBack"></canvas>
+    </div>
+  </div>
+  <div class="row">
+    <div class="card">
+      <h3>3) 누적 To-Par 추이</h3>
+      <canvas id="cumToPar"></canvas>
+    </div>
+    <div class="card">
+      <h3>4) 대회별 평균 타수 비교</h3>
+      <canvas id="eventAvg"></canvas>
+    </div>
+  </div>
+</div>
+
+<div id="tip" class="tip"></div>
+
+<script>
+/* ===== 데이터 (확정) ===== */
+const labels = [
+  'S-OIL 1R','S-OIL 2R','S-OIL 3R','S-OIL FR',
+  '대보 1R','대보 2R','대보 FR'
+];
+const scores = [67,70,71,74, 70,67,69];            // 각 라운드 총타
+const front9 = [33,34,33,37, 35,35,35];            // 전반
+const back9  = [34,36,38,37, 35,32,34];            // 후반
+const toPar  = [-5,-2,-1,+2, -2,-5,-3];            // 라운드별 파 대비
+
+// 누적 To-Par
+const cum = [];
+toPar.reduce((acc,v,i)=>{ acc+=v; cum.push(acc); return acc; },0);
+
+// 대회별 평균
+const sOilAvg  = (67+70+71+74)/4;    // 70.5
+const daeboAvg = (70+67+69)/3;       // 68.7
+const eventLabels = ['S-OIL','대보 하우스디'];
+const eventAvg    = [sOilAvg, daeboAvg];
+
+/* ===== 요약 카드 채우기 ===== */
+document.getElementById('sumRounds').textContent = scores.length+'R';
+const totalToPar = toPar.reduce((a,b)=>a+b,0);
+document.getElementById('sumToPar').textContent = (totalToPar>0?'+':'')+totalToPar;
+const avg = (scores.reduce((a,b)=>a+b,0)/scores.length).toFixed(1);
+document.getElementById('avgScore').textContent = avg;
+document.getElementById('bestRound').textContent = Math.min(...scores);
+
+/* ===== 기본 유틸 ===== */
+const tip = document.getElementById('tip');
+const palette = ['#007aff','#ff3b30','#34c759','#9333ea','#ff9f0a','#10b981'];
+function showTip(x,y,html){ tip.style.left=(x+12)+'px'; tip.style.top=(y+12)+'px'; tip.innerHTML=html; tip.style.opacity=1; }
+function hideTip(){ tip.style.opacity=0; }
+function drawGrid(ctx,x0,y0,x1,y1,steps=5){ ctx.strokeStyle='#e5e7eb'; ctx.lineWidth=1;
+  ctx.strokeRect(x0,y1,x1-x0,y0-y1);
+  for(let i=0;i<=steps;i++){ const y=y1+(y0-y1)*i/steps; ctx.beginPath(); ctx.moveTo(x0,y); ctx.lineTo(x1,y); ctx.stroke(); }
+}
+function setupCanvas(id){
+  const c=document.getElementById(id),ctx=c.getContext('2d');
+  c.width=c.clientWidth*2; c.height=c.clientHeight*2; ctx.scale(2,2);
+  return {c,ctx,w:c.clientWidth,h:c.clientHeight};
+}
+
+/* ===== 1) 라운드별 스코어 추이 ===== */
+(function(){
+  const {c,ctx,w,h}=setupCanvas('scoreTrend');
+  const pad=40,x0=pad,y0=h-pad,x1=w-pad,y1=pad;
+  const min=Math.min(...scores),max=Math.max(...scores);
+  const ymin=min-1, ymax=max+1; // 여유
+  drawGrid(ctx,x0,y0,x1,y1,5);
+  ctx.strokeStyle=palette[0]; ctx.lineWidth=2; ctx.beginPath();
+  const pts=[];
+  scores.forEach((v,i)=>{
+    const r=(v-ymin)/(ymax-ymin);
+    const y= y1 + (y0-y1)*r; // 낮을수록 좋음 -> 그래도 시각은 일반축, 툴팁으로 설명
+    const x= x0 + (x1-x0)*i/(scores.length-1);
+    i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+    pts.push({x,y,val:v,lb:labels[i]});
+  });
+  ctx.stroke();
+  pts.forEach(p=>{ ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill(); });
+  // x 라벨
+  ctx.fillStyle='#111'; ctx.font='12px system-ui';
+  labels.forEach((t,i)=>{ const x=x0+(x1-x0)*i/(labels.length-1); ctx.fillText(t,x-18,y0+16); });
+
+  c.onmousemove=(e)=>{
+    const r=c.getBoundingClientRect(), mx=e.clientX-r.left, my=e.clientY-r.top;
+    let hit=null, d0=12; pts.forEach(p=>{ const d=Math.hypot(p.x-mx,p.y-my); if(d<d0){d0=d;hit=p;}});
+    hit?showTip(e.clientX,e.clientY, `<b>${hit.lb}</b><br/>스코어: ${hit.val}`):hideTip();
+  };
+  c.onmouseleave=hideTip;
+})();
+
+/* ===== 2) 전반 vs 후반 ===== */
+(function(){
+  const {c,ctx,w,h}=setupCanvas('frontBack');
+  const pad=40,x0=pad,y0=h-pad,x1=w-pad,y1=pad;
+  const all=[...front9,...back9]; const ymin=Math.min(...all)-1, ymax=Math.max(...all)+1;
+  drawGrid(ctx,x0,y0,x1,y1,5);
+  const gW=(x1-x0)/labels.length*0.7, bW=gW/2;
+  const rects=[];
+  labels.forEach((lb,i)=>{
+    const gx=x0+(x1-x0)*(i+0.5)/labels.length-gW/2;
+    [ {name:'전반',data:front9,color:palette[0]}, {name:'후반',data:back9,color:palette[1]} ].forEach((s,si)=>{
+      const v=s.data[i], r=(v-ymin)/(ymax-ymin), y=y1+(y0-y1)*r;
+      const x=gx+si*bW;
+      ctx.fillStyle=s.color; ctx.fillRect(x,y,bW-4, y0-y);
+      rects.push({x,y,w:bW-4,h:y0-y, name:s.name, val:v, lb});
+    });
+  });
+  ctx.fillStyle='#111'; ctx.font='12px system-ui';
+  labels.forEach((t,i)=>{ const x=x0+(x1-x0)*(i+0.5)/labels.length; ctx.fillText(t,x-18,y0+16); });
+
+  c.onmousemove=(e)=>{
+    const r=c.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top;
+    let hit=null; for(const re of rects){ if(mx>=re.x && mx<=re.x+re.w && my>=re.y && my<=re.y+re.h){ hit=re; break; } }
+    hit?showTip(e.clientX,e.clientY, `<b>${hit.lb}</b><br/>${hit.name}: ${hit.val}`):hideTip();
+  };
+  c.onmouseleave=hideTip;
+})();
+
+/* ===== 3) 누적 To-Par 추이 ===== */
+(function(){
+  const {c,ctx,w,h}=setupCanvas('cumToPar');
+  const pad=40,x0=pad,y0=h-pad,x1=w-pad,y1=pad;
+  const ymin=Math.min(...cum,0)-1, ymax=Math.max(...cum,0)+1;
+  drawGrid(ctx,x0,y0,x1,y1,5);
+  ctx.strokeStyle=palette[2]; ctx.lineWidth=2; ctx.beginPath();
+  const pts=[];
+  cum.forEach((v,i)=>{
+    const r=(v - ymin)/(ymax - ymin);
+    const y=y0 - (y0-y1)*r;
+    const x=x0 + (x1-x0)*i/(cum.length-1);
+    i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+    pts.push({x,y,val:v,lb:labels[i]});
+  });
+  ctx.stroke(); pts.forEach(p=>{ ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill(); });
+  ctx.fillStyle='#111'; ctx.font='12px system-ui';
+  labels.forEach((t,i)=>{ const x=x0+(x1-x0)*i/(labels.length-1); ctx.fillText(t,x-18,y0+16); });
+
+  c.onmousemove=(e)=>{
+    const r=c.getBoundingClientRect(), mx=e.clientX-r.left, my=e.clientY-r.top;
+    let hit=null, d0=12; pts.forEach(p=>{ const d=Math.hypot(p.x-mx,p.y-my); if(d<d0){d0=d;hit=p;}});
+    hit?showTip(e.clientX,e.clientY, `<b>${hit.lb}</b><br/>누적 To-Par: ${hit.val}`):hideTip();
+  };
+  c.onmouseleave=hideTip;
+})();
+
+/* ===== 4) 대회별 평균 타수 ===== */
+(function(){
+  const {c,ctx,w,h}=setupCanvas('eventAvg');
+  const pad=40,x0=pad,y0=h-pad,x1=w-pad,y1=pad;
+  const ymin=Math.min(...eventAvg)-1, ymax=Math.max(...eventAvg)+1;
+  drawGrid(ctx,x0,y0,x1,y1,5);
+  const gW=(x1-x0)/eventLabels.length*0.6, bW=gW*0.8;
+  const rects=[];
+  eventLabels.forEach((lb,i)=>{
+    const v=eventAvg[i], r=(v-ymin)/(ymax-ymin), y=y1+(y0-y1)*r;
+    const x=x0+(x1-x0)*(i+0.5)/eventLabels.length - bW/2;
+    ctx.fillStyle=palette[i%palette.length]; ctx.fillRect(x,y,bW,y0-y);
+    rects.push({x,y,w:bW,h:y0-y, lb, val:v.toFixed(1)});
+  });
+  ctx.fillStyle='#111'; ctx.font='12px system-ui';
+  eventLabels.forEach((t,i)=>{ const x=x0+(x1-x0)*(i+0.5)/eventLabels.length; ctx.fillText(t,x-28,y0+16); });
+
+  c.onmousemove=(e)=>{
+    const r=c.getBoundingClientRect(), mx=e.clientX-r.left, my=e.clientY-r.top;
+    let hit=null; for(const re of rects){ if(mx>=re.x && mx<=re.x+re.w && my>=re.y && my<=re.y+re.h){ hit=re; break; } }
+    hit?showTip(e.clientX,e.clientY, `<b>${hit.lb}</b><br/>평균 타수: ${hit.val}`):hideTip();
+  };
+  c.onmouseleave=hideTip;
+})();
+</script>
+</body>
+</html>
